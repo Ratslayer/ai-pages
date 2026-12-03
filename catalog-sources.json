@@ -26,5 +26,13 @@
       "application/pdf"
     ],
     "minCatalog": 2
+  },
+  {
+    "id": "fridge",
+    "title": "Family Fridge",
+    "repository": "Ratslayer/fridge-page",
+    "ref": "refs/heads/main",
+    "private": false,
+    "minCatalog": 2
   }
 ]

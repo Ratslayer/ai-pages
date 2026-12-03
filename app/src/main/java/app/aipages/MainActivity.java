@@ -58,7 +58,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends ComponentActivity {
-    private static final int PICK_PHOTO = 1, TAKE_PHOTO = 2, EXPORT = 3, IMPORT = 4, IMPORT_CATALOG = 5, PICK_TEXT = 6, PICK_FILE = 7, EXPORT_FILE = 8;
+    private static final int PICK_PHOTO = 1, TAKE_PHOTO = 2, EXPORT = 3, IMPORT = 4, IMPORT_CATALOG = 5, PICK_TEXT = 6, PICK_FILE = 7, EXPORT_FILE = 8, PICK_HOME = 9, CREATE_JOURNAL = 10, PICK_JOURNAL = 11, DICTATE = 12;
     private static final int MAX_DATA = 350_000;
     private static final String FINISH_SIGN_IN = "app.aipages.FINISH_SIGN_IN";
     private static final String SIGN_IN_ACTION_ID = "app.aipages.SIGN_IN_ACTION_ID";
@@ -164,12 +164,60 @@ public final class MainActivity extends ComponentActivity {
         if (catalog != null && route != Route.RECOVERY && !feed.hasKeyWarning()) {
             PageFeed.Page page = route == Route.HOME ? catalog.home() : catalog.settings();
             if (page != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                if (route == Route.HOME) page = driveHome(page);
                 openPage(page, route, catalog);
+                if (route == Route.HOME) refreshDriveHome(activePage);
                 return catalog;
             }
         }
         renderRecovery(catalog);
         return catalog;
+    }
+
+    private SharedPreferences homeLayout() {
+        return getSharedPreferences("drive-home-layout", MODE_PRIVATE);
+    }
+
+    private PageFeed.Page driveHome(PageFeed.Page page) {
+        String layout = homeLayout().getString("layout", "");
+        if (layout.isEmpty()) return page;
+        try {
+            JSONObject design = new JSONObject(layout);
+            Map<String,String> assets = new HashMap<>(page.files());
+            assets.put("index.html", design.getString("html"));
+            assets.put("style.css", design.getString("css"));
+            return new PageFeed.Page(page.id(), page.title(), assets, page.accepts());
+        } catch (Exception ignored) { return page; }
+    }
+
+    private boolean loadDesign(Uri uri) throws Exception {
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            String raw = new String(PageFeed.read(input, 128_000), StandardCharsets.UTF_8);
+            JSONObject design = new JSONObject(raw);
+            String html = design.getString("html");
+            if (design.getInt("schema") != 1 || design.getString("css").isEmpty()
+                    || !html.contains("id=\"services\"") || !html.contains("id=\"settings\"")
+                    || !html.contains("id=\"status\"") || !html.contains("src=\"app.js\""))
+                throw new IOException("Choose an AI Pages Home layout.");
+            boolean changed = !raw.equals(homeLayout().getString("layout", ""));
+            if (!homeLayout().edit().putString("uri", uri.toString()).putString("layout", raw).commit())
+                throw new IOException("Could not cache the Home layout.");
+            return changed;
+        }
+    }
+
+    private void refreshDriveHome(WebScreen screen) {
+        String saved = homeLayout().getString("uri", "");
+        if (saved.isEmpty()) return;
+        fileIO.execute(() -> {
+            try {
+                if (loadDesign(Uri.parse(saved))) runOnUiThread(() -> {
+                    if (activePage == screen && !isDestroyed()) renderLauncher();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> { if (activePage == screen) status = "Drive Home unavailable. Using cached layout."; });
+            }
+        });
     }
 
     private void renderRecovery(PageFeed.Catalog catalog) {
@@ -212,6 +260,12 @@ public final class MainActivity extends ComponentActivity {
             }
         }
         boolean canUpdate = !updating && !signingIn;
+        addButton(body, "Choose Home layout from Drive", () ->
+                startActivityForResult(document(Intent.ACTION_OPEN_DOCUMENT, "*/*"), PICK_HOME)).setEnabled(canUpdate);
+        if (homeLayout().contains("uri")) addButton(body, "Use catalog Home", () -> {
+            homeLayout().edit().clear().apply();
+            showHome();
+        });
         addButton(body, "Configure updates", this::configureFeed).setEnabled(canUpdate);
         addButton(body, updating ? "Working…" : "Refresh catalog", () -> update(feed::refresh)).setEnabled(canUpdate);
         addButton(body, "Import signed catalog", this::chooseCatalog)
@@ -237,6 +291,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void destroyPage() {
+        if (activePage.dictation != null) activePage.dictation.finish(false);
         releaseSpeech();
         WebView view = activePage.view;
         if (view.getParent() instanceof ViewGroup parent) parent.removeView(view);
@@ -433,6 +488,7 @@ public final class MainActivity extends ComponentActivity {
         backToHome.setEnabled(destination != Route.HOME);
         WebView view = screen.view;
         view.getSettings().setJavaScriptEnabled(true);
+        view.getSettings().setDomStorageEnabled(destination == Route.TOOL && page.id().equals("fridge"));
         view.getSettings().setAllowFileAccess(false);
         view.getSettings().setAllowContentAccess(false);
         // Requests are rejected by the interceptor so the synthetic HTTPS origin can still load.
@@ -566,6 +622,10 @@ public final class MainActivity extends ComponentActivity {
                     saveState(screen, state);
                     reply(proxy, id, true, null);
                 }
+                case "family.createJournal", "family.joinJournal", "family.sync", "family.dictate" -> {
+                    if (!"fridge".equals(screen.page.id())) throw new IOException("Unsupported tool action.");
+                    familyAction(screen, proxy, id, method, request);
+                }
                 case "photos.pick" -> {
                     if (screen.busy) throw new IOException("Finish the current action first.");
                     pickPhoto(screen, proxy, id);
@@ -610,6 +670,71 @@ public final class MainActivity extends ComponentActivity {
             }
         } catch (Exception e) {
             reply(proxy, id, null, message(e, "Could not complete the action."));
+        }
+    }
+
+    private void familyAction(WebScreen screen, JavaScriptReplyProxy proxy, String id,
+                              String method, JSONObject args) throws Exception {
+        if (screen.busy) throw new IOException("Finish the current action first.");
+        if ("family.sync".equals(method)) {
+            fileIO.execute(() -> {
+                try {
+                    Object value = new FamilyJournals(this).sync(args);
+                    runOnUiThread(() -> { if (activePage == screen) reply(proxy, id, value, null); });
+                } catch (Exception e) {
+                    runOnUiThread(() -> { if (activePage == screen) reply(proxy, id, null, message(e, "Drive unavailable.")); });
+                }
+            });
+            return;
+        }
+        int code;
+        Intent picker;
+        if ("family.dictate".equals(method)) {
+            if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this))
+                throw new IOException("Speech recognition is unavailable. Use keyboard dictation or type your update.");
+            screen.textReply = proxy;
+            screen.textId = id;
+            screen.busy = true;
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, DICTATE);
+            else startDictation(screen);
+            return;
+        } else {
+            boolean create = "family.createJournal".equals(method);
+            code = create ? CREATE_JOURNAL : PICK_JOURNAL;
+            picker = document(create ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT,
+                    create ? "application/json" : "*/*");
+            if (create) picker.putExtra(Intent.EXTRA_TITLE, "Fridge-" + UUID.randomUUID().toString().substring(0,8) + ".json");
+        }
+        startActivityForResult(picker, code);
+        screen.busy = true;
+        screen.textReply = proxy;
+        screen.textId = id;
+    }
+
+    private void startDictation(WebScreen screen) {
+        JavaScriptReplyProxy proxy = screen.textReply;
+        String id = screen.textId;
+        screen.textReply = null;
+        try {
+            screen.dictation = new KitchenDictation(this, text -> {
+                screen.dictation = null;
+                complete(screen, proxy, id, text, null);
+            });
+            screen.dictation.start();
+        } catch (RuntimeException e) {
+            complete(screen, proxy, id, null, "Could not start speech recognition.");
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != DICTATE || activePage == null || activePage.textReply == null) return;
+        if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            startDictation(activePage);
+        else {
+            complete(activePage, activePage.textReply, activePage.textId, null, "Microphone access is needed for dictation.");
+            activePage.textReply = null;
         }
     }
 
@@ -812,6 +937,14 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         Uri uri = data == null ? null : data.getData();
+        if (request == PICK_HOME) {
+            if (result == RESULT_OK && uri != null) update(() -> {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                loadDesign(uri);
+                return "Drive Home layout connected.";
+            });
+            return;
+        }
         if (request == IMPORT_CATALOG) {
             if (result == RESULT_OK && uri != null) {
                 update(() -> {
@@ -823,6 +956,24 @@ public final class MainActivity extends ComponentActivity {
             return;
         }
         WebScreen screen = route == Route.TOOL ? activePage : null;
+        if (request == CREATE_JOURNAL || request == PICK_JOURNAL) {
+            if (screen == null || screen.textReply == null) return;
+            JavaScriptReplyProxy proxy = screen.textReply;
+            String id = screen.textId;
+            screen.textReply = null;
+            screen.textId = null;
+            if (result != RESULT_OK || uri == null) {
+                complete(screen, proxy, id, null, null);
+            } else fileIO.execute(() -> {
+                try {
+                    new FamilyJournals(this).connect(uri, request == CREATE_JOURNAL);
+                    runOnUiThread(() -> complete(screen, proxy, id, true, null));
+                } catch (Exception e) {
+                    runOnUiThread(() -> complete(screen, proxy, id, null, message(e, "Could not connect journal.")));
+                }
+            });
+            return;
+        }
         if (request == PICK_FILE || request == EXPORT_FILE) {
             if(screen==null || screen.textReply==null || screen.fileArgs==null)return;
             JavaScriptReplyProxy proxy=screen.textReply;String id=screen.textId;JSONObject args=screen.fileArgs;
@@ -1181,6 +1332,7 @@ public final class MainActivity extends ComponentActivity {
         SwipeRefreshLayout toolRefresh;
         boolean handlesBack;
         ToolSpeech speech;
+        KitchenDictation dictation;
         final ToolFiles files;
         final DocumentLinks links;
         boolean busy;
