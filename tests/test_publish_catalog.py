@@ -81,14 +81,19 @@ class CatalogPublicationTest(unittest.TestCase):
                 subprocess.run(verify, input=payload, check=True, capture_output=True)
                 self.assertNotEqual(subprocess.run(verify, input=payload + b" ", capture_output=True).returncode, 0)
 
-                with (shell / "home" / "index.html").open("a", encoding="utf-8") as home:
-                    home.write("<!-- new layout -->")
+                layout_file = shell / "home" / "ai-pages-home.json"
+                layout = json.loads(layout_file.read_text())
+                layout["html"] += "<!-- new layout -->"
+                layout["css"] += "/* Home only */"
+                layout_file.write_text(json.dumps(layout))
                 publish_catalog.publish(entries, directory)
                 self.assertEqual(len(writes), 2)
                 updated = json.loads(base64.b64decode(writes[1]["content"]))
                 updated = json.loads(base64.b64decode(updated["payload"]))
                 self.assertNotEqual(updated["revision"], catalog["revision"])
                 self.assertEqual(updated["pages"], catalog["pages"])
+                self.assertIn("/* Home only */", updated["shell"]["home"]["style.css"])
+                self.assertNotIn("/* Home only */", updated["shell"]["settings"]["style.css"])
                 self.assertIn("<!-- new layout -->", updated["shell"]["home"]["index.html"])
 
                 (directory / "page-second-tool" / "app.js").write_text("updated tool", encoding="utf-8")

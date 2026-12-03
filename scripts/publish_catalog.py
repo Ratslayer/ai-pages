@@ -89,15 +89,19 @@ def signed_catalog(entries, artifacts, key, previous_pages):
     style = read_asset(SHELL / "style.css")
     versions = {page["id"]: page["version"] for page in pages}
     shell = {}
+    design = json.loads(read_asset(SHELL / "home" / "ai-pages-home.json"))
+    if design.get("schema") != 1 or not all(isinstance(design.get(key), str) and design[key].strip()
+                                              for key in ("html", "css")):
+        raise ValueError("Invalid default Home layout.")
     for name in ("home", "settings"):
         script = bridge + "\n"
         if name == "home":
             # The Android bridge already lists tool IDs, so Home can display versions on existing APKs.
             script += f"const toolVersions = {json_bytes(versions).decode()};\n"
         shell[name] = {
-            "index.html": read_asset(SHELL / name / "index.html"),
+            "index.html": design["html"] if name == "home" else read_asset(SHELL / name / "index.html"),
             "app.js": script + read_asset(SHELL / name / "app.js"),
-            "style.css": style,
+            "style.css": design["css"] if name == "home" else style,
         }
     catalog = {"bridgeVersion": 1, "pages": pages, "shell": shell}
     revision = hashlib.sha256(json_bytes(catalog)).hexdigest()
