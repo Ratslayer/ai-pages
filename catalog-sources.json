@@ -31,7 +31,7 @@
     "id": "fridge",
     "title": "Family Fridge",
     "repository": "Ratslayer/fridge-page",
-    "ref": "refs/heads/main",
+    "ref": "main",
     "private": false,
     "minCatalog": 2
   }
