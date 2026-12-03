@@ -622,7 +622,7 @@ public final class MainActivity extends ComponentActivity {
                     saveState(screen, state);
                     reply(proxy, id, true, null);
                 }
-                case "family.createJournal", "family.joinJournal", "family.sync", "family.dictate" -> {
+                case "family.createJournal", "family.joinJournal", "family.sync", "family.sharedSync", "family.dictate" -> {
                     if (!"fridge".equals(screen.page.id())) throw new IOException("Unsupported tool action.");
                     familyAction(screen, proxy, id, method, request);
                 }
@@ -676,10 +676,11 @@ public final class MainActivity extends ComponentActivity {
     private void familyAction(WebScreen screen, JavaScriptReplyProxy proxy, String id,
                               String method, JSONObject args) throws Exception {
         if (screen.busy) throw new IOException("Finish the current action first.");
-        if ("family.sync".equals(method)) {
+        if ("family.sync".equals(method) || "family.sharedSync".equals(method)) {
             fileIO.execute(() -> {
                 try {
-                    Object value = new FamilyJournals(this).sync(args);
+                    Object value = "family.sharedSync".equals(method)
+                            ? SharedFridge.sync(args) : new FamilyJournals(this).sync(args);
                     runOnUiThread(() -> { if (activePage == screen) reply(proxy, id, value, null); });
                 } catch (Exception e) {
                     runOnUiThread(() -> { if (activePage == screen) reply(proxy, id, null, message(e, "Drive unavailable.")); });
