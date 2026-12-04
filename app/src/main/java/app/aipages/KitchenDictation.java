@@ -17,7 +17,11 @@ import java.util.function.Consumer;
 
 /** Keep a single editable transcript across the recognizer's shorter utterances. */
 final class KitchenDictation implements RecognitionListener {
-    private final SpeechRecognizer recognizer;
+    private SpeechRecognizer recognizer;
+    private boolean usingAuto, detectionReported;
+    private String autoStatus = "";
+    private String autoPrimary;
+    private final java.util.Set<String> requestedModels = new java.util.HashSet<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final AlertDialog dialog;
     private final StringBuilder transcript = new StringBuilder();
@@ -30,8 +34,7 @@ final class KitchenDictation implements RecognitionListener {
     KitchenDictation(Activity activity, Consumer<String> result) {
         this.result = result;
         this.activity = activity;
-        recognizer = SpeechRecognizer.createSpeechRecognizer(activity);
-        recognizer.setRecognitionListener(this);
+        autoPrimary = primary;
         dialog = new AlertDialog.Builder(activity).setTitle("Kitchen update")
                 .setMessage("Listening… Pause between items and tap Done when finished.")
                 .setNeutralButton("Language",null)
@@ -73,7 +76,8 @@ final class KitchenDictation implements RecognitionListener {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.isEmpty() ? primary : language);
         if (language.isEmpty() && Build.VERSION.SDK_INT >= 34) {
             ArrayList<String> languages = new ArrayList<>(Arrays.asList("ru-RU", "en-US"));
-            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                    .putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_QUICK_RESPONSE)
                     .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES, languages)
                     .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, languages);
         }
@@ -82,9 +86,62 @@ final class KitchenDictation implements RecognitionListener {
 
     private void listen() {
         if (closed || finishing || listening) return;
+        boolean auto = language.isEmpty();
+        if (recognizer == null || usingAuto != auto) {
+            if (recognizer != null) recognizer.destroy();
+            usingAuto = auto;
+            autoStatus = "";
+            recognizer = auto && Build.VERSION.SDK_INT >= 34
+                    && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
+                    ? SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+                    : SpeechRecognizer.createSpeechRecognizer(activity);
+            recognizer.setRecognitionListener(this);
+            if (auto && Build.VERSION.SDK_INT >= 34) prepareModels(recognizer);
+        }
+        detectionReported = false;
         listening = true;
-        recognizer.startListening(recognitionIntent(language, primary));
+        recognizer.startListening(recognitionIntent(language, autoPrimary));
     }
+    @android.annotation.TargetApi(34)
+    private void prepareModels(SpeechRecognizer engine) {
+        for (String tag : Arrays.asList("ru-RU", "en-US")) {
+            Intent request = recognitionIntent(tag, tag);
+            engine.checkRecognitionSupport(request, activity.getMainExecutor(), new android.speech.RecognitionSupportCallback() {
+                @Override public void onSupportResult(android.speech.RecognitionSupport support) {
+                    if (closed || engine != recognizer) return;
+                    if (support.getSupportedOnDeviceLanguages().contains(tag)
+                            && !support.getInstalledOnDeviceLanguages().contains(tag)
+                            && !support.getPendingOnDeviceLanguages().contains(tag)
+                            && requestedModels.add(tag)) {
+                        engine.triggerModelDownload(request);
+                    }
+                }
+                @Override public void onError(int error) {}
+            });
+        }
+    }
+
+    @Override public void onLanguageDetection(Bundle info) {
+        if (closed || !language.isEmpty() || Build.VERSION.SDK_INT < 34) return;
+        String detected = info.getString(SpeechRecognizer.DETECTED_LANGUAGE);
+        if (detected == null) return;
+        detectionReported = true;
+        autoStatus = "";
+        int status = info.getInt(SpeechRecognizer.LANGUAGE_SWITCH_RESULT);
+        if (status == SpeechRecognizer.LANGUAGE_SWITCH_RESULT_SUCCEEDED) {
+            autoPrimary = detected;
+            autoStatus = "";
+        } else if (status == SpeechRecognizer.LANGUAGE_SWITCH_RESULT_SKIPPED_NO_MODEL) {
+            autoStatus = "Auto needs the " + detected + " speech model. Choose Language for manual dictation.";
+        } else if (status == SpeechRecognizer.LANGUAGE_SWITCH_RESULT_FAILED) {
+            autoStatus = "Android could not switch to " + detected + ". Choose Language for manual dictation.";
+        }
+        showTranscript();
+    }
+    private void showTranscript() {
+        dialog.setMessage(usingAuto && !autoStatus.isEmpty() ? text() + "\n" + autoStatus : text());
+    }
+
     private String words(Bundle bundle) {
         ArrayList<String> lines = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         return lines == null || lines.isEmpty() ? "" : lines.get(0);
@@ -98,12 +155,12 @@ final class KitchenDictation implements RecognitionListener {
         if (closed) return;
         closed = true;
         handler.removeCallbacksAndMessages(null);
-        recognizer.destroy();
+        if (recognizer != null) recognizer.destroy();
         dialog.dismiss();
         result.accept(keep ? text() : null);
     }
     @Override public void onPartialResults(Bundle b) {
-        if (!closed) { partial = words(b); dialog.setMessage(text()); }
+        if (!closed) { partial = words(b); showTranscript(); }
     }
     @Override public void onResults(Bundle b) {
         if (closed) return;
@@ -112,7 +169,10 @@ final class KitchenDictation implements RecognitionListener {
         String words = words(b);
         if (!words.isEmpty()) partial = words;
         acceptPartial();
-        dialog.setMessage(text());
+        if (usingAuto && !detectionReported && autoStatus.isEmpty()) {
+            autoStatus = "Android did not report a language. Choose Русский if the transcript is wrong.";
+        }
+        showTranscript();
         if (finishing) finish(true); else handler.postDelayed(this::listen, 150);
     }
     @Override public void onError(int code) {

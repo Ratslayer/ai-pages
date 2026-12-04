@@ -14,7 +14,8 @@ public class KitchenDictationTest {
     @Test @Config(sdk = 34)
     public void automaticModeLimitsSwitchingToRussianAndEnglish() {
         Intent intent = KitchenDictation.recognitionIntent("", "en-US");
-        assertEquals("balanced", intent.getStringExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH));
+        assertTrue(intent.getBooleanExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, false));
+        assertEquals(RecognizerIntent.LANGUAGE_SWITCH_QUICK_RESPONSE, intent.getStringExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH));
         assertEquals(Arrays.asList("ru-RU", "en-US"),
                 intent.getStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES));
     }
