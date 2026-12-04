@@ -58,7 +58,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends ComponentActivity {
-    private static final int PICK_PHOTO = 1, TAKE_PHOTO = 2, EXPORT = 3, IMPORT = 4, IMPORT_CATALOG = 5, PICK_TEXT = 6, PICK_FILE = 7, EXPORT_FILE = 8, PICK_HOME = 9, CREATE_JOURNAL = 10, PICK_JOURNAL = 11, DICTATE = 12;
+    private static final int PICK_PHOTO = 1, TAKE_PHOTO = 2, EXPORT = 3, IMPORT = 4, IMPORT_CATALOG = 5, PICK_TEXT = 6, PICK_FILE = 7, EXPORT_FILE = 8, PICK_HOME = 9, CREATE_JOURNAL = 10, PICK_JOURNAL = 11, DICTATE = 12, RECORD_FRIDGE = 13;
     private static final int MAX_DATA = 350_000;
     private static final String FINISH_SIGN_IN = "app.aipages.FINISH_SIGN_IN";
     private static final String SIGN_IN_ACTION_ID = "app.aipages.SIGN_IN_ACTION_ID";
@@ -69,6 +69,11 @@ public final class MainActivity extends ComponentActivity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService authWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService fileIO = Executors.newSingleThreadExecutor();
+    private final ExecutorService voiceWorker = Executors.newSingleThreadExecutor();
+    private FridgeVoice fridgeVoice;
+    private WebScreen microphoneRequester;
+    private Runnable microphoneGranted;
+    private Runnable microphoneDenied;
     private PageFeed feed;
     private ChatGpt chat;
     private ChatGpt.SignIn pendingSignIn;
@@ -291,6 +296,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void destroyPage() {
+        if (fridgeVoice != null) fridgeVoice.stop();
         if (activePage.dictation != null) activePage.dictation.finish(false);
         if (activePage.fridge != null) activePage.fridge.close();
         releaseSpeech();
@@ -618,7 +624,7 @@ public final class MainActivity extends ComponentActivity {
                 }
                 case "storage.read" -> reply(proxy, id, screen.data.getString("state", null), null);
                 case "storage.write" -> {
-                    if (screen.busy) throw new IOException("Finish the current action first.");
+                    if (screen.busy && !"fridge".equals(screen.page.id())) throw new IOException("Finish the current action first.");
                     String state = request.getString("value");
                     saveState(screen, state);
                     reply(proxy, id, true, null);
@@ -626,6 +632,10 @@ public final class MainActivity extends ComponentActivity {
                 case "family.createJournal", "family.joinJournal", "family.sync", "family.sharedSync", "family.session", "family.signIn", "family.dictate" -> {
                     if (!"fridge".equals(screen.page.id())) throw new IOException("Unsupported tool action.");
                     familyAction(screen, proxy, id, method, request);
+                }
+                case "family.voiceState", "family.voiceStart", "family.voiceStop", "family.voiceTranscribe", "family.voiceAcknowledge" -> {
+                    if (!"fridge".equals(screen.page.id())) throw new IOException("Unsupported tool action.");
+                    voiceAction(screen, proxy, id, method, request);
                 }
                 case "photos.pick" -> {
                     if (screen.busy) throw new IOException("Finish the current action first.");
@@ -658,7 +668,7 @@ public final class MainActivity extends ComponentActivity {
                     screen.busy = true;
                 }
                 case "ai.run" -> {
-                    if (screen.busy) throw new IOException("Finish the current action first.");
+                    if (screen.busy && !"fridge".equals(screen.page.id())) throw new IOException("Finish the current action first.");
                     if (!chat.connected()) throw new IOException("Connect ChatGPT in AI Pages Settings first.");
                     String prompt = request.getString("prompt");
                     if (prompt.trim().isEmpty() || prompt.length() > 8_000) throw new IOException("Invalid prompt.");
@@ -676,7 +686,6 @@ public final class MainActivity extends ComponentActivity {
 
     private void familyAction(WebScreen screen, JavaScriptReplyProxy proxy, String id,
                               String method, JSONObject args) throws Exception {
-        if (screen.busy) throw new IOException("Finish the current action first.");
         if ("family.sharedSync".equals(method) || "family.signIn".equals(method) || "family.session".equals(method)) {
             if (screen.fridge == null) screen.fridge = new SharedFridge(this, fileIO,
                     event -> { if (activePage == screen) screen.view.evaluateJavascript(
@@ -686,6 +695,7 @@ public final class MainActivity extends ComponentActivity {
             });
             return;
         }
+        if (screen.busy) throw new IOException("Finish the current action first.");
         if ("family.sync".equals(method)) {
             fileIO.execute(() -> {
                 try {
@@ -722,6 +732,54 @@ public final class MainActivity extends ComponentActivity {
         screen.textId = id;
     }
 
+    private void voiceAction(WebScreen screen, JavaScriptReplyProxy proxy, String id,
+                             String method, JSONObject args) throws Exception {
+        if (fridgeVoice == null) fridgeVoice = new FridgeVoice(this, () -> {
+            if (activePage != null && "fridge".equals(activePage.page.id()))
+                activePage.view.evaluateJavascript("window.dispatchEvent(new Event('fridge-voice'))", null);
+        });
+        switch (method) {
+            case "family.voiceStart" -> {
+                String language = args.optString("language", "auto");
+                Runnable start = () -> {
+                    try {
+                        fridgeVoice.start(language);
+                        reply(proxy, id, fridgeVoice.state(), null);
+                    } catch (Exception e) { reply(proxy, id, null, message(e, "Could not start the microphone.")); }
+                };
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    start.run();
+                } else {
+                    if (microphoneRequester != null) throw new IOException("Microphone permission is pending.");
+                    microphoneRequester = screen;
+                    microphoneGranted = start;
+                    microphoneDenied = () -> reply(proxy, id, null, "Allow microphone access to record an update.");
+                    requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, RECORD_FRIDGE);
+                }
+            }
+            case "family.voiceState" -> reply(proxy, id, fridgeVoice.state(), null);
+            case "family.voiceStop" -> {
+                fridgeVoice.stop();
+                reply(proxy, id, fridgeVoice.state(), null);
+            }
+            case "family.voiceAcknowledge" -> {
+                fridgeVoice.acknowledge(args.getString("clip"));
+                reply(proxy, id, true, null);
+            }
+            case "family.voiceTranscribe" -> {
+                String clip = args.getString("clip");
+                voiceWorker.execute(() -> {
+                    try {
+                        String words = fridgeVoice.transcribe(clip);
+                        runOnUiThread(() -> { if (activePage == screen) reply(proxy, id, words, null); });
+                    } catch (Exception e) {
+                        runOnUiThread(() -> { if (activePage == screen) reply(proxy, id, null, message(e, "Transcription failed.")); });
+                    }
+                });
+            }
+        }
+    }
+
     private void startDictation(WebScreen screen) {
         JavaScriptReplyProxy proxy = screen.textReply;
         String id = screen.textId;
@@ -739,6 +797,17 @@ public final class MainActivity extends ComponentActivity {
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == RECORD_FRIDGE) {
+            if (microphoneRequester != null && activePage == microphoneRequester) {
+                if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    microphoneGranted.run();
+                else microphoneDenied.run();
+            }
+            microphoneRequester = null;
+            microphoneGranted = null;
+            microphoneDenied = null;
+            return;
+        }
         if (request != DICTATE || activePage == null || activePage.textReply == null) return;
         if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
             startDictation(activePage);
@@ -881,20 +950,25 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void runPrompt(WebScreen screen, JavaScriptReplyProxy proxy, String id, String prompt, byte[] photo, boolean fastText) {
-        screen.busy = true;
+        boolean modal = !"fridge".equals(screen.page.id());
+        if (modal) screen.busy = true;
+        SharedFridge.Reply result = (value, error) -> {
+            if (modal) screen.busy = false;
+            if (activePage == screen) reply(proxy, id, value, error);
+        };
         Runnable send = () -> worker.execute(() -> {
             try {
                 String output = chat.run(prompt, photo, fastText);
-                runOnUiThread(() -> complete(screen, proxy, id, output, null));
+                runOnUiThread(() -> result.send(output, null));
             } catch (Exception e) {
-                runOnUiThread(() -> complete(screen, proxy, id, null, message(e, "ChatGPT request failed.")));
+                runOnUiThread(() -> result.send(null, message(e, "ChatGPT request failed.")));
             }
         });
         if (photo == null) {
             send.run();
             return;
         }
-        Runnable cancel = () -> complete(screen, proxy, id, null, "Request canceled.");
+        Runnable cancel = () -> result.send(null, "Request canceled.");
         new AlertDialog.Builder(this).setTitle("Send photo to ChatGPT?")
                 .setMessage(screen.page.title() + " will send the selected photo and a prompt.")
                 .setNegativeButton("Cancel", (dialog, button) -> cancel.run()).setOnCancelListener(d -> cancel.run())
@@ -1315,6 +1389,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override protected void onStop() {
+        if (fridgeVoice != null) fridgeVoice.stop();
         releaseSpeech();
         super.onStop();
     }
@@ -1324,6 +1399,7 @@ public final class MainActivity extends ComponentActivity {
         close(pendingSignIn);
         if (activePage != null) destroyPage();
         deleteCameraFile();
+        voiceWorker.shutdown();
         authWorker.shutdownNow();
         worker.shutdownNow();
         fileIO.shutdown();
