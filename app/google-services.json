@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "186439543332",
+    "project_id": "ai-pages-family-fridge",
+    "storage_bucket": "ai-pages-family-fridge.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:186439543332:android:4890534c544ace39f5c6b1",
+        "android_client_info": {
+          "package_name": "app.aipages"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "186439543332-8qoulj35u9tgp6rp7skf1gb1hk13muva.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "app.aipages",
+            "certificate_hash": "eba99f5846345f61dead1684600bdecb4b3b222a"
+          }
+        },
+        {
+          "client_id": "186439543332-ob4f2ejjhtl65ncja89781g3nnqfknan.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCHWuM8t7jhZxMsmq8DZ7Xa7f8zunuLpkM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "186439543332-ob4f2ejjhtl65ncja89781g3nnqfknan.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
