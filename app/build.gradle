@@ -9,14 +9,20 @@ def updatePassword = System.getenv('AI_PAGES_ANDROID_KEYSTORE_PASSWORD')
 android {
     namespace 'app.aipages'
     compileSdk 36
+    ndkVersion '28.2.13676358'
+    externalNativeBuild.cmake {
+        path file('src/main/cpp/CMakeLists.txt')
+        version '3.22.1'
+    }
+    androidResources.noCompress += 'bin'
 
     defaultConfig {
         applicationId 'app.aipages'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         minSdk 28
         targetSdk 36
-        versionCode 23
-        versionName '0.3.8'
+        versionCode 24
+        versionName '0.3.9'
     }
     if (updateKeystore) {
         signingConfigs {
@@ -78,3 +84,26 @@ def prepareOcrModels = tasks.register('prepareOcrModels') {
     }
 }
 tasks.named('preBuild').configure { dependsOn prepareOcrModels }
+
+def voiceAssets = layout.buildDirectory.dir('generated/voiceAssets')
+android.sourceSets.main.assets.srcDir(voiceAssets)
+def prepareVoiceModel = tasks.register('prepareVoiceModel') {
+    def revision = '5359861c739e955e79d9a303bcbc70fb988958b1'
+    def sha256 = '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898'
+    inputs.property('sha256', sha256)
+    outputs.dir(voiceAssets)
+    doLast {
+        def dir = new File(voiceAssets.get().asFile, 'voice')
+        dir.mkdirs()
+        def target = new File(dir, 'base-q5_1.bin')
+        def source = new URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/${revision}/ggml-base-q5_1.bin")
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        source.withInputStream { input ->
+            new java.security.DigestInputStream(input, digest).withCloseable { checked ->
+                target.withOutputStream { out -> out << checked }
+            }
+        }
+        if (digest.digest().encodeHex().toString() != sha256) throw new GradleException('Voice model checksum mismatch.')
+    }
+}
+tasks.named('preBuild').configure { dependsOn prepareVoiceModel }
