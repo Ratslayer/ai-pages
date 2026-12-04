@@ -292,6 +292,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void destroyPage() {
         if (activePage.dictation != null) activePage.dictation.finish(false);
+        if (activePage.fridge != null) activePage.fridge.close();
         releaseSpeech();
         WebView view = activePage.view;
         if (view.getParent() instanceof ViewGroup parent) parent.removeView(view);
@@ -622,7 +623,7 @@ public final class MainActivity extends ComponentActivity {
                     saveState(screen, state);
                     reply(proxy, id, true, null);
                 }
-                case "family.createJournal", "family.joinJournal", "family.sync", "family.dictate" -> {
+                case "family.createJournal", "family.joinJournal", "family.sync", "family.sharedSync", "family.session", "family.signIn", "family.dictate" -> {
                     if (!"fridge".equals(screen.page.id())) throw new IOException("Unsupported tool action.");
                     familyAction(screen, proxy, id, method, request);
                 }
@@ -676,6 +677,15 @@ public final class MainActivity extends ComponentActivity {
     private void familyAction(WebScreen screen, JavaScriptReplyProxy proxy, String id,
                               String method, JSONObject args) throws Exception {
         if (screen.busy) throw new IOException("Finish the current action first.");
+        if ("family.sharedSync".equals(method) || "family.signIn".equals(method) || "family.session".equals(method)) {
+            if (screen.fridge == null) screen.fridge = new SharedFridge(this, fileIO,
+                    event -> { if (activePage == screen) screen.view.evaluateJavascript(
+                            "window.dispatchEvent(new Event('" + event + "'))", null); });
+            screen.fridge.handle(method, args, (value, error) -> {
+                if (activePage == screen) reply(proxy, id, value, error);
+            });
+            return;
+        }
         if ("family.sync".equals(method)) {
             fileIO.execute(() -> {
                 try {
@@ -1333,6 +1343,7 @@ public final class MainActivity extends ComponentActivity {
         boolean handlesBack;
         ToolSpeech speech;
         KitchenDictation dictation;
+        SharedFridge fridge;
         final ToolFiles files;
         final DocumentLinks links;
         boolean busy;
