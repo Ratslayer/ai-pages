@@ -1,0 +1,17 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /households/family/events/{id} {
+      function member() {
+        return request.auth != null && request.auth.token.email_verified == true
+          && request.auth.token.firebase.sign_in_provider == 'google.com'
+          && exists(/databases/$(database)/documents/households/family/members/$(request.auth.token.email));
+      }
+      allow read: if member();
+      allow create: if member() && id.matches('[0-9a-fA-F-]{36}')
+        && request.resource.data.keys().hasOnly(['event'])
+        && request.resource.data.event is string && request.resource.data.event.size() <= 100000;
+      allow update: if member() && request.resource.data == resource.data;
+    }
+  }
+}

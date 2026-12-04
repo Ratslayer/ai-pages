@@ -1,52 +1,129 @@
 package app.aipages;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
+import android.app.Activity;
+import android.os.CancellationSignal;
+import androidx.credentials.*;
+import androidx.credentials.exceptions.GetCredentialException;
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
+import com.google.android.gms.tasks.Tasks;
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.GoogleAuthProvider;
+import com.google.firebase.firestore.*;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** The signed Fridge page supplies the deployment ID so it can move without an APK update. */
 final class SharedFridge {
-    static JSONObject sync(JSONObject args) throws Exception {
-        String deployment = args.getString("deployment");
-        if (!deployment.matches("[A-Za-z0-9_-]{20,180}")) throw new IOException("Invalid Fridge deployment.");
-        URL url = new URL("https://script.google.com/macros/s/" + deployment + "/exec");
-        byte[] body = new JSONObject().put("events", args.getJSONArray("events")).toString()
-                .getBytes(StandardCharsets.UTF_8);
-        for (int hop = 0; hop < 3; hop++) {
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            try {
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(25000);
-                conn.setUseCaches(false);
-                conn.setInstanceFollowRedirects(false);
-                if (hop == 0) {
-                    conn.setRequestMethod("POST");
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                    try (OutputStream out = conn.getOutputStream()) { out.write(body); }
-                }
-                int status = conn.getResponseCode();
-                if (status == 302 || status == 303) {
-                    String location = conn.getHeaderField("Location");
-                    if (location == null) throw new IOException("Missing Fridge response.");
-                    url = new URL(location);
-                    if (!"https".equals(url.getProtocol()) || !"script.googleusercontent.com".equals(url.getAuthority()))
-                        throw new IOException("Unexpected Fridge redirect.");
-                    continue;
-                }
-                if (status != 200) throw new IOException("Fridge sync returned HTTP " + status + ".");
-                try (InputStream in = conn.getInputStream()) {
-                    JSONObject result = new JSONObject(new String(PageFeed.read(in, 400000), StandardCharsets.UTF_8));
-                    if (result.has("error")) throw new IOException(result.getString("error"));
-                    result.getJSONArray("events");
-                    return result;
-                }
-            } finally { conn.disconnect(); }
+    interface Reply { void send(Object value, String error); }
+    private final Activity activity;
+    private final ExecutorService io;
+    private final Consumer<String> notify;
+    private final FirebaseAuth auth;
+    private final CollectionReference events;
+    private final CancellationSignal cancel = new CancellationSignal();
+    private ListenerRegistration listener;
+    private boolean closed;
+
+    SharedFridge(Activity activity, ExecutorService io, Consumer<String> notify) {
+        if (FirebaseApp.initializeApp(activity) == null)
+            throw new IllegalStateException("This build needs the Firebase project configuration.");
+        this.activity = activity;
+        this.io = io;
+        this.notify = notify;
+        auth = FirebaseAuth.getInstance();
+        events = FirebaseFirestore.getInstance().collection("households").document("family").collection("events");
+    }
+
+    void handle(String method, JSONObject args, Reply reply) {
+        if ("family.signIn".equals(method)) {
+            int res = activity.getResources().getIdentifier("default_web_client_id", "string", activity.getPackageName());
+            if (res == 0) throw new IllegalStateException("Google sign-in is not configured for this build.");
+            GetCredentialRequest request = new GetCredentialRequest.Builder().addCredentialOption(
+                    new GetSignInWithGoogleOption.Builder(activity.getString(res)).build()).build();
+            CredentialManager.create(activity).getCredentialAsync(activity, request, cancel, activity.getMainExecutor(),
+                new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                    public void onError(GetCredentialException e) { reply.send(null, "Google sign-in was not completed."); }
+                    public void onResult(GetCredentialResponse result) {
+                        if (closed) return;
+                        try {
+                            String token = GoogleIdTokenCredential.createFrom(result.getCredential().getData()).getIdToken();
+                            auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null))
+                                .addOnSuccessListener(r -> reply.send(true, null))
+                                .addOnFailureListener(e -> reply.send(null, "Google sign-in failed."));
+                        } catch (Exception e) { reply.send(null, "Invalid Google sign-in response."); }
+                    }
+                });
+            return;
         }
-        throw new IOException("Fridge sync could not finish.");
+        if ("family.session".equals(method)) { reply.send(auth.getCurrentUser() != null, null); return; }
+        if (auth.getCurrentUser() == null) { reply.send(null, "Sign in to open Family Fridge."); return; }
+        io.execute(() -> {
+            try {
+                QuerySnapshot snapshot = Tasks.await(events.get(Source.SERVER), 20, TimeUnit.SECONDS);
+                JSONArray remote = new JSONArray();
+                Set<String> existing = new HashSet<>();
+                for (DocumentSnapshot doc : snapshot) {
+                    existing.add(doc.getId());
+                    remote.put(new JSONObject(doc.getString("event")));
+                }
+                JSONArray local = args.getJSONArray("events");
+                WriteBatch batch = events.getFirestore().batch();
+                int pending = 0;
+                for (int i = 0; i < local.length(); i++) {
+                    JSONObject event = local.getJSONObject(i);
+                    String id = event.getString("id");
+                    if (!existing.add(id)) continue;
+                    batch.set(events.document(id), Collections.singletonMap("event", event.toString()));
+                    if (++pending == 400) {
+                        Tasks.await(batch.commit(), 20, TimeUnit.SECONDS);
+                        batch = events.getFirestore().batch();
+                        pending = 0;
+                    }
+                }
+                if (pending > 0) Tasks.await(batch.commit(), 20, TimeUnit.SECONDS);
+                JSONObject result = new JSONObject().put("events", remote);
+                activity.runOnUiThread(() -> {
+                    if (closed) return;
+                    if (listener == null) listen();
+                    reply.send(result, null);
+                });
+            } catch (Exception e) {
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                boolean denied = cause instanceof FirebaseFirestoreException f &&
+                        f.getCode() == FirebaseFirestoreException.Code.PERMISSION_DENIED;
+                activity.runOnUiThread(() -> {
+                    if (denied) auth.signOut();
+                    reply.send(null, denied ? "This Google account is not a household member." : "Could not reach the shared fridge. Please retry.");
+                });
+            }
+        });
+    }
+
+    private void listen() {
+        listener = events.addSnapshotListener((snapshot, error) -> {
+            if (closed) return;
+            if (error != null) {
+                listener.remove();
+                listener = null;
+                if (error.getCode() == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    auth.signOut();
+                    notify.accept("fridge-denied");
+                }
+            } else if (!snapshot.getMetadata().isFromCache() && !snapshot.getMetadata().hasPendingWrites())
+                notify.accept("fridge-updated");
+        });
+    }
+
+    void close() {
+        closed = true;
+        cancel.cancel();
+        if (listener != null) listener.remove();
     }
 }
