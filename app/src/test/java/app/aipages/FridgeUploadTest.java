@@ -1,0 +1,41 @@
+package app.aipages;
+
+import android.content.Context;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@org.robolectric.annotation.Config(sdk = 28)
+public class FridgeUploadTest {
+    @Test public void savedJobsAreOrderedAndIsolatedByUser() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        File clip = FridgeUpload.newJob(ctx,"one","ru");
+        assertTrue(clip.createNewFile());
+        File correction = FridgeUpload.newJob(ctx,"one","text");
+        assertTrue(correction.createNewFile());
+        assertTrue(clip.getName().compareTo(correction.getName()) < 0);
+        assertEquals(2,FridgeUpload.state(ctx,"one").getInt("pending"));
+        assertEquals(0,FridgeUpload.state(ctx,"two").getInt("pending"));
+    }
+
+    @Test public void recoverRetainsTheTranscriptUntilTheDraftIsSaved() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        File clip = FridgeUpload.newJob(ctx,"recover","auto");
+        File blocked = new File(clip.getPath()+".blocked");
+        assertTrue(blocked.createNewFile());
+        Files.write(new File(clip.getPath()+".words").toPath(),"молоко".getBytes(StandardCharsets.UTF_8));
+        String id = FridgeUpload.state(ctx,"recover").getString("blocked");
+        assertEquals("молоко",FridgeUpload.recover(ctx,"recover",id,false));
+        assertTrue(blocked.exists());
+        FridgeUpload.recover(ctx,"recover",id,true);
+        assertFalse(blocked.exists());
+        assertThrows(IOException.class,()->FridgeUpload.recover(ctx,"recover","../other",true));
+    }
+}
