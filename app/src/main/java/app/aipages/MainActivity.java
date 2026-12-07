@@ -1460,7 +1460,9 @@ public final class MainActivity extends ComponentActivity {
             this.catalog = catalog;
             links = route == Route.TOOL ? new DocumentLinks(MainActivity.this,page.id()) : null;
             files = route == Route.TOOL ? new ToolFiles(new File(getFilesDir(),"tools/" + page.id())) : null;
-            data = route == Route.TOOL ? getSharedPreferences("tool-" + page.id(), MODE_PRIVATE) : null;
+            String storage = "tool-" + page.id();
+            if (route == Route.TOOL && "fridge".equals(page.id())) storage += "-" + SharedFridge.projectId(MainActivity.this);
+            data = route == Route.TOOL ? getSharedPreferences(storage, MODE_PRIVATE) : null;
             host = page.id() + (route == Route.TOOL ? ".ai-pages.invalid" : ".shell.ai-pages.invalid");
             origin = "https://" + host;
         }
