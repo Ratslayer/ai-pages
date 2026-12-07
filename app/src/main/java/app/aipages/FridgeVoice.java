@@ -25,6 +25,7 @@ final class FridgeVoice {
     private static final String CLIP = "[0-9]{13}_[0-9a-f-]{36}_(auto|ru|en)";
     private final File directory;
     private final AssetManager assets;
+    private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable changed;
     private volatile boolean stopping;
@@ -33,6 +34,7 @@ final class FridgeVoice {
     private String error = "";
 
     FridgeVoice(Context context, Runnable changed) throws IOException {
+        this.context = context.getApplicationContext();
         directory = new File(context.getFilesDir(), "fridge-voice");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Cannot save recordings.");
         assets = context.getAssets();
@@ -54,9 +56,10 @@ final class FridgeVoice {
     }
 
     @SuppressLint("MissingPermission") // The activity requests RECORD_AUDIO before calling start.
-    void start(String language) throws IOException {
+    void start(String language, String cloudOwner) throws IOException {
         if (recording) throw new IOException("A recording is already in progress.");
         if (!language.matches("auto|ru|en")) throw new IOException("Unknown recording language.");
+        File cloudJob = cloudOwner == null ? null : FridgeUpload.newJob(context, cloudOwner, language);
         int buffer = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (buffer <= 0) throw new IOException("This microphone is unavailable.");
         AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
@@ -69,17 +72,17 @@ final class FridgeVoice {
             throw new IOException("Could not start the microphone.", e);
         }
         clock = Math.max(clock + 1, System.currentTimeMillis());
-        File clip = new File(directory, clock + "_" + UUID.randomUUID() + "_" + language);
+        File clip = cloudJob != null ? cloudJob : new File(directory, clock + "_" + UUID.randomUUID() + "_" + language);
         recording = true;
         stopping = false;
         error = "";
-        new Thread(() -> capture(mic, clip), "fridge-microphone").start();
+        new Thread(() -> capture(mic, clip, cloudOwner), "fridge-microphone").start();
     }
 
     void stop() { if (recording) stopping = true; }
 
-    private void capture(AudioRecord mic, File clip) {
-        File partial = new File(directory, clip.getName() + ".part");
+    private void capture(AudioRecord mic, File clip, String cloudOwner) {
+        File partial = new File(clip.getPath() + ".part");
         String failure = "";
         try {
             int length = 0;
@@ -95,6 +98,7 @@ final class FridgeVoice {
             }
             if (length < RATE / 2) throw new IOException("Recording was too short. Tap the mic to try again.");
             if (!partial.renameTo(clip)) throw new IOException("Could not save the recording.");
+            if (cloudOwner != null) FridgeUpload.schedule(context,cloudOwner);
         } catch (Exception e) {
             failure = e instanceof IOException ? e.getMessage() : "Recording failed.";
         } finally {
@@ -115,10 +119,13 @@ final class FridgeVoice {
     }
 
     String transcribe(String name) throws IOException {
-        File file = clip(name);
+        return transcribe(assets,clip(name),name.substring(name.lastIndexOf('_')+1));
+    }
+
+    static String transcribe(AssetManager assets, File file, String language) throws IOException {
         try {
             System.loadLibrary("fridge_voice");
-            byte[] utf8 = decode(assets, file.getPath(), name.substring(name.lastIndexOf('_') + 1));
+            byte[] utf8 = decode(assets, file.getPath(), language);
             return new String(utf8, StandardCharsets.UTF_8).trim();
         } catch (LinkageError e) {
             throw new IOException("The voice engine could not load on this device.", e);
