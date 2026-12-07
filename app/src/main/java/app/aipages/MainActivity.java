@@ -633,7 +633,7 @@ public final class MainActivity extends ComponentActivity {
                     if (!"fridge".equals(screen.page.id())) throw new IOException("Unsupported tool action.");
                     familyAction(screen, proxy, id, method, request);
                 }
-                case "family.voiceState", "family.voiceStart", "family.voiceStop", "family.voiceTranscribe", "family.voiceAcknowledge" -> {
+                case "family.queueReady", "family.queueText", "family.queueRecover", "family.queueRecovered", "family.queueState", "family.voiceState", "family.voiceStart", "family.voiceStop", "family.voiceTranscribe", "family.voiceAcknowledge" -> {
                     if (!"fridge".equals(screen.page.id())) throw new IOException("Unsupported tool action.");
                     voiceAction(screen, proxy, id, method, request);
                 }
@@ -739,11 +739,31 @@ public final class MainActivity extends ComponentActivity {
                 activePage.view.evaluateJavascript("window.dispatchEvent(new Event('fridge-voice'))", null);
         });
         switch (method) {
+            case "family.queueReady", "family.queueText", "family.queueRecover", "family.queueRecovered", "family.queueState" -> {
+                String uid = FridgeUpload.owner();
+                fileIO.execute(() -> {
+                    try {
+                        Object result;
+                        if ("family.queueReady".equals(method)) {
+                            if (FridgeUpload.state(this,uid).getInt("pending") > 0) FridgeUpload.schedule(this,uid);
+                            result = FridgeUpload.ready(this,uid);
+                        } else if ("family.queueRecover".equals(method) || "family.queueRecovered".equals(method)) {
+                            result = FridgeUpload.recover(this,uid,args.getString("clip"),"family.queueRecovered".equals(method));
+                        } else {
+                            if ("family.queueText".equals(method)) FridgeUpload.text(this,uid,args.getString("text"));
+                            result = FridgeUpload.state(this,uid);
+                        }
+                        runOnUiThread(() -> { if (activePage == screen) reply(proxy,id,result,null); });
+                    } catch (Exception e) {
+                        runOnUiThread(() -> { if (activePage == screen) reply(proxy,id,null,message(e,"Fridge queue unavailable.")); });
+                    }
+                });
+            }
             case "family.voiceStart" -> {
                 String language = args.optString("language", "auto");
                 Runnable start = () -> {
                     try {
-                        fridgeVoice.start(language);
+                        fridgeVoice.start(language, args.optBoolean("cloud") ? FridgeUpload.owner() : null);
                         reply(proxy, id, fridgeVoice.state(), null);
                     } catch (Exception e) { reply(proxy, id, null, message(e, "Could not start the microphone.")); }
                 };
