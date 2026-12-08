@@ -1,5 +1,7 @@
 # Family Fridge provisioning
 
-Register the signed Android application app.aipages in Firebase, including its signing certificate SHA-1. Enable Google in Authentication and create a Firestore database. Download the updated Android client configuration into app/google-services.json before building the signed APK. This file contains public client configuration. Keep service account keys out of the app and repository.
+Family Fridge uses the default Firestore database in `fridge-517018`, in `europe-north1`. The Android app is registered in this project as `app.aipages`. Download its public client configuration from **Project settings → Your apps → AI Pages** to `app/google-services.json` before building.
 
-Deploy firebase/firestore.rules with firebase deploy --only firestore:rules --project PROJECT_ID. Using the Firebase console or an administrator credential, create a document under households/family/members for each Google account, with its verified email address as the document ID. An enabled boolean field can be set to true when creating the document. Delete the document to revoke access. The mobile client cannot enumerate or modify the roster.
+The existing Android signing certificate and Google OAuth clients are registered together in the original project. In `fridge-517018`, **Authentication → Sign-in method → Google → Safelist client IDs from external projects** includes both the original Android client and the web client requested by `SharedFridge`. Firebase then issues the household session in `fridge-517018`.
+
+Deploy `firebase/firestore.rules` with `firebase deploy --only firestore:rules --project fridge-517018`. To grant household access, create a document under `households/family/members` using the Google account’s verified email address as the document ID. Membership depends on the document’s existence. Delete it to revoke access.
