@@ -745,8 +745,8 @@ public final class MainActivity extends ComponentActivity {
                     try {
                         Object result;
                         if ("family.queueReady".equals(method)) {
-                            if (FridgeUpload.state(this,uid).getInt("pending") > 0) FridgeUpload.schedule(this,uid);
-                            result = FridgeUpload.ready(this,uid);
+                            FridgeUpload.resume(this,uid);
+                            result = true; // Signed-in members can also submit through Firestore.
                         } else if ("family.queueRecover".equals(method) || "family.queueRecovered".equals(method)) {
                             result = FridgeUpload.recover(this,uid,args.getString("clip"),"family.queueRecovered".equals(method));
                         } else {
