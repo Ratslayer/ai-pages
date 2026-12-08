@@ -14,6 +14,18 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @org.robolectric.annotation.Config(sdk = 28)
 public class FridgeUploadTest {
+    @Test public void openingTheNewHouseholdLeavesLegacyRecordingsOutOfItsOutbox() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        String owner = "previous-user";
+        String oldTag = "fridge-upload-" + java.util.UUID.nameUUIDFromBytes(owner.getBytes(StandardCharsets.UTF_8));
+        File oldDir = new File(ctx.getFilesDir(), oldTag);
+        assertTrue(oldDir.mkdirs() || oldDir.isDirectory());
+        File oldJob = new File(oldDir, "1700000000000_72d06e6a-9c52-41be-85d8-28a002aeb890_2026-12-01_text");
+        Files.write(oldJob.toPath(), "old inventory".getBytes(StandardCharsets.UTF_8));
+        assertEquals(0, FridgeUpload.state(ctx,owner).getInt("pending"));
+        assertTrue(oldJob.isFile());
+    }
+
     @Test public void savedJobsAreOrderedAndIsolatedByUser() throws Exception {
         Context ctx = RuntimeEnvironment.getApplication();
         File clip = FridgeUpload.newJob(ctx,"one","ru");

@@ -30,12 +30,12 @@ public final class FridgeUpload extends Worker {
         if (user == null) throw new IOException("Sign in to your household first.");
         return user.getUid();
     }
-    private static String tag(String uid) {
-        return "fridge-upload-" + UUID.nameUUIDFromBytes(uid.getBytes(StandardCharsets.UTF_8));
+    private static String tag(Context ctx, String uid) {
+        return "fridge-upload-" + SharedFridge.projectId(ctx) + "-" + UUID.nameUUIDFromBytes(uid.getBytes(StandardCharsets.UTF_8));
     }
-    static SharedPreferences prefs(Context ctx, String uid) { return ctx.getSharedPreferences(tag(uid), Context.MODE_PRIVATE); }
+    static SharedPreferences prefs(Context ctx, String uid) { return ctx.getSharedPreferences(tag(ctx,uid), Context.MODE_PRIVATE); }
     private static File directory(Context ctx, String uid) throws IOException {
-        File dir = new File(ctx.getFilesDir(), tag(uid));
+        File dir = new File(ctx.getFilesDir(), tag(ctx,uid));
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException("Could not open the fridge outbox.");
         return dir;
     }
@@ -54,10 +54,10 @@ public final class FridgeUpload extends Worker {
     }
     static void schedule(Context ctx, String uid) {
         OneTimeWorkRequest work = new OneTimeWorkRequest.Builder(FridgeUpload.class)
-            .setInputData(new Data.Builder().putString("owner", uid).build())
+            .setInputData(new Data.Builder().putString("owner", uid).putString("project", SharedFridge.projectId(ctx)).build())
             .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS).build();
-        WorkManager.getInstance(ctx).enqueueUniqueWork(tag(uid), ExistingWorkPolicy.APPEND_OR_REPLACE, work);
+        WorkManager.getInstance(ctx).enqueueUniqueWork(tag(ctx,uid), ExistingWorkPolicy.APPEND_OR_REPLACE, work);
     }
     static void text(Context ctx, String uid, String text) throws IOException {
         if (text.trim().isEmpty() || text.length() > 3800) throw new IOException("Enter an update of up to 3,800 characters.");
@@ -147,6 +147,7 @@ public final class FridgeUpload extends Worker {
     }
     @NonNull @Override public Result doWork() {
         Context ctx = getApplicationContext();
+        if (!SharedFridge.projectId(ctx).equals(getInputData().getString("project"))) return Result.success();
         String uid = getInputData().getString("owner");
         if (uid == null) return Result.failure();
         SharedPreferences p = prefs(ctx,uid);

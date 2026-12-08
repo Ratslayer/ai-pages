@@ -35,7 +35,7 @@ final class FridgeVoice {
 
     FridgeVoice(Context context, Runnable changed) throws IOException {
         this.context = context.getApplicationContext();
-        directory = new File(context.getFilesDir(), "fridge-voice");
+        directory = new File(context.getFilesDir(), "fridge-voice-" + SharedFridge.projectId(context));
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Cannot save recordings.");
         assets = context.getAssets();
         this.changed = changed;

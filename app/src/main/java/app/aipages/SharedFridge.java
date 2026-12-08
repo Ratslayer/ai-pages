@@ -1,6 +1,7 @@
 package app.aipages;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.CancellationSignal;
 import androidx.credentials.*;
 import androidx.credentials.exceptions.GetCredentialException;
@@ -21,6 +22,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class SharedFridge {
+    // The existing signed Android app requests Google ID tokens for this Web OAuth client.
+    // The household Firebase project accepts that client in its Google provider settings.
+    private static final String GOOGLE_CLIENT_ID = "186439543332-ob4f2ejjhtl65ncja89781g3nnqfknan.apps.googleusercontent.com";
     interface Reply { void send(Object value, String error); }
     private final Activity activity;
     private final ExecutorService io;
@@ -41,12 +45,15 @@ final class SharedFridge {
         events = FirebaseFirestore.getInstance().collection("households").document("family").collection("events");
     }
 
+    static String projectId(Context context) {
+        int id = context.getResources().getIdentifier("project_id", "string", context.getPackageName());
+        return id == 0 ? "unconfigured" : context.getString(id);
+    }
+
     void handle(String method, JSONObject args, Reply reply) {
         if ("family.signIn".equals(method)) {
-            int res = activity.getResources().getIdentifier("default_web_client_id", "string", activity.getPackageName());
-            if (res == 0) throw new IllegalStateException("Google sign-in is not configured for this build.");
             GetCredentialRequest request = new GetCredentialRequest.Builder().addCredentialOption(
-                    new GetSignInWithGoogleOption.Builder(activity.getString(res)).build()).build();
+                    new GetSignInWithGoogleOption.Builder(GOOGLE_CLIENT_ID).build()).build();
             CredentialManager.create(activity).getCredentialAsync(activity, request, cancel, activity.getMainExecutor(),
                 new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
                     public void onError(GetCredentialException e) { reply.send(null, "Google sign-in was not completed."); }
